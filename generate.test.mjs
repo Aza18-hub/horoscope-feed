@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { SIGNS, buildPrompt, dayKey, sky, validateDay } from './generate.mjs';
+import { SIGNS, buildPrompt, dayKey, sky, validateDay, wholeWords } from './generate.mjs';
 
 const good = () => Object.fromEntries(SIGNS.map((s) => [s, {
   headline: 'Не спорь до обеда.', text: 'Сегодня кто-то напишет первым. '.repeat(4),
@@ -19,6 +19,13 @@ test('sky uses real positions', () => {
 
 test('validateDay accepts a full day and strips the dot', () => {
   assert.equal(validateDay(good()).aries.headline, 'Не спорь до обеда');
+});
+
+test('wholeWords repairs endings in braces', () => {
+  assert.equal(wholeWords('ты забыл{а|а} чай'), 'ты {забыл|забыла} чай');
+  assert.equal(wholeWords('забыл{|а}'), '{забыл|забыла}');
+  assert.equal(wholeWords('собирал{ся|ась}'), '{собирался|собиралась}');
+  assert.equal(wholeWords('ты {готов|готова}, {сам|сама}'), 'ты {готов|готова}, {сам|сама}');
 });
 
 test('validateDay rejects broken answers', () => {
