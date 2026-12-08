@@ -13,6 +13,14 @@ const SIGNS_RU = [
 ];
 const PLANETS = { Sun: 'Солнце', Moon: 'Луна', Mercury: 'Меркурий', Venus: 'Венера', Mars: 'Марс', Jupiter: 'Юпитер', Saturn: 'Сатурн' };
 
+/** What a planet influences, by its distance from the reader's sign (solar houses 1-12). */
+const SPHERES = [
+  'личность и новые начинания', 'деньги и ценности', 'общение и новости', 'дом и семья', 'любовь и творчество', 'работа и обязанности',
+  'партнёрство и брак', 'перемены и общие финансы', 'дальние планы и учёба', 'карьера и признание', 'друзья и мечты', 'уединение и интуиция',
+];
+
+/** Increase after changing the style in buildPrompt: days written in an older style are rewritten, today included. */
+const STYLE = 2;
 const DAYS_BACK = 2; // "yesterday" is still needed for the evening vote, in every time zone
 const DAYS_AHEAD = 9; // a week of forecasts plus a reserve in case a run fails
 const FILE = new URL('./horoscopes.json', import.meta.url);
@@ -32,23 +40,40 @@ export function sky(day) {
   }).join(', ');
 }
 
-export function buildPrompt(day) {
-  return `Ты автор ежедневных гороскопов для мобильного приложения. Напиши прогноз на ${day} для всех 12 знаков на русском языке.
+/** "Овен: Луна — дом и семья; ..." for each sign, so that every forecast rests on the real sky. */
+export function influences(day) {
+  const planets = sky(day).split(', ').map((x) => x.split(': ')).filter(([name]) => ['Луна', 'Меркурий', 'Венера', 'Марс'].includes(name));
+  return SIGNS_RU.map((sign, i) =>
+    `${sign}: ${planets.map(([name, at]) => `${name} — ${SPHERES[(SIGNS_RU.indexOf(at) - i + 12) % 12]}`).join('; ')}`,
+  ).join('\n');
+}
+
+/** `neighbours`: the days before and after, whose headlines must not be repeated. */
+export function buildPrompt(day, neighbours = []) {
+  const used = neighbours.flatMap((d) => SIGNS.map((s) => d[s].headline));
+  return `Ты опытный астролог старой школы. Ты ведёшь ежедневный гороскоп, который читают всей страной. Напиши прогноз на ${day} для всех 12 знаков на русском языке.
 
 Реальные положения планет в этот день: ${sky(day)}.
 
-Требования к каждому знаку:
-- headline: интригующая фраза-совет, 3-7 слов, до 60 символов, без названия знака и точки в конце.
-- text: основной прогноз, 2-3 коротких предложения, 120-320 символов. Обращение на "ты". Предскажи одно конкретное бытовое событие, про которое вечером легко сказать, сбылось оно или нет: кто-то напишет, планы сдвинутся, найдётся вещь. Это предсказание, а не задание: не пиши "вечером проверь" и подобное.
-- optimist: тот же день глазами неисправимого оптимиста, 2-3 предложения, 120-320 символов. Всё складывается удачно, радостно и чуть преувеличенно.
-- pessimist: тот же день глазами ворчливого пессимиста, 2-3 предложения, 120-320 символов. Мелкие бытовые неудачи и чёрный юмор, чтобы было смешно, а не страшно.
-- optimist и pessimist не пересказывают text, а показывают другие ситуации.
-- Пол читателя неизвестен. Пиши о читателе в настоящем и будущем времени, чтобы слова не зависели от пола. Если без такого слова не обойтись, дай обе формы в фигурных скобках, сначала мужскую, потом женскую, каждое слово целиком. Правильно: "ты {готов|готова}", "{сам|сама}", "ты {забыл|забыла}". Неправильно: "забыл{а|а}", "забыл(а)", "ты забыл". Больше нигде фигурные скобки и вертикальную черту внутри текстов не используй.
-- love, money, energy: целые числа от 1 до 5, разные у разных знаков.
-- Тон headline и text тёплый и живой, с лёгкой иронией. Без штампов вроде "звёзды благоволят". Знаки не должны повторять друг друга ни ситуациями, ни построением фраз. Планеты упоминай не больше чем у трёх знаков.
-- Грамотный русский язык. Перечитай каждый текст и исправь опечатки, несуществующие слова и неверные падежи.
-- Нельзя: здоровье и диагнозы, смерть, беременность, советы по инвестициям, кредитам и ставкам, политика, религия, запугивание.
+На какие сферы жизни они влияют:
+${influences(day)}
 
+Стиль: классический астрологический прогноз из газеты или телепередачи. Уверенный, спокойный, немного торжественный голос мудрого наставника. Говори о крупном: отношения, работа, деньги, решения, разговоры, перемены, внутреннее состояние, подходящее время для дел. Объясняй прогноз влиянием планет.
+
+Требования к каждому знаку:
+- headline: главная мысль дня, 3-7 слов, до 60 символов, без названия знака и точки в конце.
+- text: основной прогноз, 500-800 символов, три абзаца, между ними пустая строка (\\n\\n в JSON). Первый абзац: общий характер дня и влияние планет. Второй: работа, дела и деньги. Третий: любовь и отношения, в конце короткий совет. Обращение на "ты".
+- В text должно быть предсказание, про которое вечером можно сказать, сбылось оно или нет, но крупное и узнаваемое для многих: важный разговор, новость, неожиданное предложение, примирение, возвращение к старому делу, перемена планов или настроения.
+- optimist: тот же день в самом светлом варианте, 200-400 символов. Тот же голос астролога, но воодушевлённый: какие двери откроются, если поверить в себя.
+- pessimist: тот же день в самом ворчливом варианте, 200-400 символов. Тот же астролог, но усталый и ироничный: капризные планеты, чужое упрямство, пустые обещания, завышенные ожидания. Смешно, а не страшно.
+- Запрещены мелкие бытовые сценки и случайные подробности: сантехник, курьер, автобус, посуда, еда, одежда, потерянные вещи, зарядка, поломки, скидки, соседи, домашние животные. Это касается всех трёх текстов.
+- Астрология должна быть верной: используй только положения и сферы, данные выше. Не выдумывай аспекты, ретроградность, затмения и фазы Луны. Не называй номера домов. У каждого знака назови одну или две планеты, у разных знаков по возможности разные.
+- Пол читателя неизвестен. Пиши о читателе в настоящем и будущем времени, чтобы слова не зависели от пола. Если без такого слова не обойтись, дай обе формы в фигурных скобках, сначала мужскую, потом женскую, каждое слово целиком. Правильно: "ты {готов|готова}", "{сам|сама}", "ты {забыл|забыла}". Неправильно: "забыл{а|а}", "забыл(а)", "ты забыл". Больше нигде фигурные скобки и вертикальную черту внутри текстов не используй.
+- love, money, energy: целые числа от 1 до 5, разные у разных знаков. Они должны соответствовать тексту.
+- Знаки не должны повторять друг друга ни событиями, ни построением фраз. Не начинай тексты одинаково.
+- Грамотный русский язык. Перечитай каждый текст и исправь опечатки, несуществующие слова и неверные падежи.
+- Нельзя: здоровье и диагнозы, смерть, беременность, советы по инвестициям, кредитам и ставкам, политика, религия, запугивание, имена реальных астрологов.
+${used.length ? `\nЗаголовки соседних дней, не повторяй их: ${used.join('; ')}.\n` : ''}
 Ответь только JSON-объектом с ключами ${SIGNS.join(', ')}. Значение каждого ключа: {"headline": string, "text": string, "optimist": string, "pessimist": string, "love": number, "money": number, "energy": number}.`;
 }
 
@@ -62,7 +87,7 @@ export function wholeWords(text) {
 }
 
 function checkText(name, value, min, max) {
-  const text = wholeWords(String(value ?? '').trim());
+  const text = wholeWords(String(value ?? '').trim()).replace(/\s*\n\s*/g, '\n\n');
   const plain = text.replace(GENDER_FORMS, '$1');
   if (/[{}|]/.test(plain)) throw new Error(`${name}: сломаны формы пола`);
   if (plain.length < min || plain.length > max) throw new Error(`${name}: плохая длина`);
@@ -76,9 +101,9 @@ export function validateDay(value) {
     const f = value?.[sign];
     if (!f) throw new Error(`нет знака ${sign}`);
     const headline = checkText(`${sign} headline`, f.headline, 5, 90).replace(/\.$/, '');
-    const text = checkText(`${sign} text`, f.text, 60, 600);
-    const optimist = checkText(`${sign} optimist`, f.optimist, 60, 600);
-    const pessimist = checkText(`${sign} pessimist`, f.pessimist, 60, 600);
+    const text = checkText(`${sign} text`, f.text, 350, 1200);
+    const optimist = checkText(`${sign} optimist`, f.optimist, 120, 800);
+    const pessimist = checkText(`${sign} pessimist`, f.pessimist, 120, 800);
     for (const k of ['love', 'money', 'energy']) {
       if (!Number.isInteger(f[k]) || f[k] < 1 || f[k] > 5) throw new Error(`${sign}: плохая оценка ${k}`);
     }
@@ -95,7 +120,7 @@ async function ask(model, prompt, key) {
       contents: [{ role: 'user', parts: [{ text: prompt }] }],
       generationConfig: { responseMimeType: 'application/json' },
     }),
-    signal: AbortSignal.timeout(120_000),
+    signal: AbortSignal.timeout(240_000),
   });
   if (!res.ok) throw new Error(`HTTP ${res.status}: ${(await res.text()).slice(0, 300)}`);
   const body = await res.json();
@@ -103,12 +128,12 @@ async function ask(model, prompt, key) {
   return JSON.parse(parts.filter((p) => !p.thought).map((p) => p.text ?? '').join(''));
 }
 
-async function generateDay(day, key) {
+async function generateDay(day, key, neighbours) {
   let last;
   for (let attempt = 0; attempt < 4; attempt++) {
     const model = MODELS[attempt % MODELS.length].trim();
     try {
-      return validateDay(await ask(model, buildPrompt(day), key));
+      return validateDay(await ask(model, buildPrompt(day, neighbours), key));
     } catch (e) {
       last = e;
       console.warn(`${day} ${model}: ${e.message}`);
@@ -126,24 +151,30 @@ async function main() {
     if (e.code === 'ENOENT') return '{"days":{}}';
     throw e;
   }));
-  // Published days never change: a forecast seen as "tomorrow" must be the same "today".
+  // Published days change only with the style: a forecast seen as "tomorrow" must be the same "today".
   const days = {};
+  const styles = {};
   const missing = [];
   for (let i = -DAYS_BACK; i <= DAYS_AHEAD; i++) {
     const day = dayKey(i);
-    if (old.days[day]) days[day] = old.days[day];
-    else if (i >= -1) missing.push(day);
+    if (old.days[day]) {
+      days[day] = old.days[day]; // stays published until the new text is ready
+      styles[day] = old.styles?.[day] ?? 1;
+    }
+    if (old.days[day] ? i >= 0 && styles[day] !== STYLE : i >= -1) missing.push(day);
   }
   const save = () => {
     const sorted = Object.fromEntries(Object.entries(days).sort(([a], [b]) => (a < b ? -1 : 1)));
-    return writeFile(FILE, JSON.stringify({ version: 1, updatedAt: new Date().toISOString(), days: sorted }, null, 1) + '\n');
+    return writeFile(FILE, JSON.stringify({ version: 1, updatedAt: new Date().toISOString(), styles, days: sorted }, null, 1) + '\n');
   };
 
   await save();
   let failed = 0;
   for (const day of missing) {
     try {
-      days[day] = await generateDay(day, key);
+      const near = [-1, 1].map((n) => dayKey(n, new Date(`${day}T00:00:00Z`)));
+      days[day] = await generateDay(day, key, near.filter((d) => styles[d] === STYLE).map((d) => days[d]));
+      styles[day] = STYLE;
     } catch {
       failed++;
       continue;
