@@ -23,6 +23,8 @@ test('influences count spheres from the reader\'s own sign', () => {
   assert.equal(lines.length, 12);
   assert.match(lines[7], /^Скорпион: .*Венера — личность/);
   assert.match(lines[1], /^Телец: .*Венера — партнёрство/);
+  const events = lines.map((l) => l.match(/событие дня: ([^;]+)/)[1]);
+  assert.equal(new Set(events).size, 12);
 });
 
 test('buildPrompt lists the headlines of neighbouring days', () => {
@@ -41,6 +43,7 @@ test('validateDay accepts a full day and strips the dot', () => {
 
 test('wholeWords repairs endings in braces', () => {
   assert.equal(wholeWords('ты забыл{а|а} чай'), 'ты {забыл|забыла} чай');
+  assert.equal(wholeWords('ты {чувствуешь|чувствуешь} силу'), 'ты чувствуешь силу');
   assert.equal(wholeWords('забыл{|а}'), '{забыл|забыла}');
   assert.equal(wholeWords('собирал{ся|ась}'), '{собирался|собиралась}');
   assert.equal(wholeWords('ты {готов|готова}, {сам|сама}'), 'ты {готов|готова}, {сам|сама}');
