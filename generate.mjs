@@ -34,6 +34,8 @@ const EVENTS = [
 
 /** Increase after changing the style in buildPrompt: days written in an older style are rewritten, today included. */
 const STYLE = 3;
+/** Increase after improving the proofreading: the days ahead are checked again. */
+const PROOF = 2;
 const DAYS_BACK = 2; // "yesterday" is still needed for the evening vote, in every time zone
 const DAYS_AHEAD = 9; // a week of forecasts plus a reserve in case a run fails
 const FILE = new URL('./horoscopes.json', import.meta.url);
@@ -141,13 +143,35 @@ let speller;
 /** Words missing from the Russian dictionary: mostly typos, sometimes just rare words. */
 export function unknownWords(text) {
   speller ??= nspell(Buffer.from(ru.aff), Buffer.from(ru.dic));
-  const words = new Set(text.match(/[a-zа-яё]+/gi) ?? []);
+  const words = new Set(text.match(/\p{L}+/gu) ?? []);
   return [...words].filter((w) => !KNOWN.has(w.toLowerCase()) && !speller.correct(w) && !speller.correct(w.toLowerCase()));
+}
+
+const suspectsOf = (day) => SIGNS.flatMap((s) => FIELDS.flatMap((k) => unknownWords(day[s][k]).map((w) => `${s}.${k}: ${w}`)));
+
+/** The second pass: only the texts that still contain unknown words, with a decision on each word. */
+export function buildWordsPrompt(day) {
+  const suspects = suspectsOf(day);
+  const texts = [...new Set(suspects.map((x) => x.split(':')[0]))].map((at) => {
+    const [s, k] = at.split('.');
+    return `${at}: ${JSON.stringify(day[s][k])}`;
+  });
+  return `Ты корректор русского языка. В гороскопах остались слова, которых нет в словаре. Реши про каждое слово из списка: это опечатка или правильное редкое слово.
+
+Слова:
+${suspects.join('\n')}
+
+Для каждой опечатки, несуществующей формы и иностранного слова дай исправление, подходящее по смыслу и падежу. Например: "ждя" → "ожидая", "согреющим" → "согревающим". Правильные редкие слова и разговорные слова не трогай. Остальной текст не меняй.
+
+Тексты:
+${texts.join('\n')}
+
+Ответь только JSON-объектом {"fixes": [{"sign": string, "field": string, "wrong": string, "right": string}]}. sign и field — части до и после точки, например "leo" и "text". wrong — само слово точно как в тексте. right — чем его заменить. Если все слова правильные, верни {"fixes": []}.`;
 }
 
 export function buildProofPrompt(day) {
   const texts = Object.fromEntries(SIGNS.map((s) => [s, Object.fromEntries(FIELDS.map((k) => [k, day[s][k]]))]));
-  const suspects = SIGNS.flatMap((s) => FIELDS.flatMap((k) => unknownWords(day[s][k]).map((w) => `${s}.${k}: ${w}`)));
+  const suspects = suspectsOf(day);
   return `Ты корректор русского языка. Найди в гороскопах ошибки и предложи точечные исправления.
 
 Исправляй только:
@@ -223,11 +247,11 @@ async function generateDay(day, key, neighbours, models) {
   throw last;
 }
 
-async function proofread(day, key) {
+async function proofread(day, key, prompt) {
   let last;
   for (const model of MODELS) {
     try {
-      const { fixes } = await ask(model.trim(), buildProofPrompt(day), key);
+      const { fixes } = await ask(model.trim(), prompt, key);
       if (!Array.isArray(fixes)) throw new Error('нет списка исправлений');
       return applyFixes(day, fixes);
     } catch (e) {
@@ -257,7 +281,7 @@ async function main() {
     if (old.days[day]) {
       days[day] = old.days[day]; // stays published until the new text is ready
       styles[day] = old.styles?.[day] ?? 1;
-      if (old.proofed?.[day]) proofed[day] = true;
+      if (old.proofed?.[day]) proofed[day] = old.proofed[day];
     }
     if (old.days[day] ? i >= 0 && styles[day] !== STYLE : i >= -1) missing.push(day);
   }
@@ -292,15 +316,20 @@ async function main() {
     await sleep(6_000); // stay under the free per-minute limit
   }
   // A day that could not be proofread stays published as it is, and the next run tries again.
-  for (const day of Object.keys(days).sort().filter((d) => d >= dayKey(0) && !proofed[d])) {
+  for (const day of Object.keys(days).sort().filter((d) => d >= dayKey(0) && proofed[d] !== PROOF)) {
     try {
-      const result = await proofread(days[day], key);
-      days[day] = result.day;
-      proofed[day] = true;
+      let applied = 0;
+      for (const build of [buildProofPrompt, buildWordsPrompt]) {
+        if (build === buildWordsPrompt && !suspectsOf(days[day]).length) break;
+        const result = await proofread(days[day], key, build(days[day]));
+        days[day] = result.day;
+        applied += result.applied;
+        await save();
+        await sleep(6_000);
+      }
+      proofed[day] = PROOF;
       await save();
-      const left = SIGNS.flatMap((s) => FIELDS.flatMap((k) => unknownWords(days[day][s][k])));
-      console.log(`${day}: проверено, исправлено ${result.applied}${left.length ? `, нет в словаре: ${left.join(', ')}` : ''}`);
-      await sleep(6_000);
+      console.log(`${day}: проверено, исправлено ${applied}. Нет в словаре: ${suspectsOf(days[day]).join(', ') || 'всё есть'}`);
     } catch (e) {
       console.warn(`${day}: проверка отложена до следующего запуска`);
       if (e.message.startsWith('HTTP 429')) break;

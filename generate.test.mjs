@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { SIGNS, applyFixes, buildPrompt, buildProofPrompt, dayKey, influences, sky, unknownWords, validateDay, wholeWords } from './generate.mjs';
+import { SIGNS, applyFixes, buildPrompt, buildProofPrompt, buildWordsPrompt, dayKey, influences, sky, unknownWords, validateDay, wholeWords } from './generate.mjs';
 
 const good = () => Object.fromEntries(SIGNS.map((s) => [s, {
   headline: 'Не спорь до обеда.', text: 'Сегодня состоится важный разговор. '.repeat(12),
@@ -51,6 +51,7 @@ test('wholeWords repairs endings in braces', () => {
 
 test('unknownWords finds typos and leaves real words alone', () => {
   assert.deepEqual(unknownWords('Ты {готов|годова} навесть порядок в своём inner мире'), ['годова', 'навесть', 'inner']);
+  assert.deepEqual(unknownWords('Все вокруг अचानक вспомнят').length > 0, true);
   assert.deepEqual(unknownWords('Кто-то из-за Луны в Овне расставит точки над i'), []);
 });
 
@@ -58,6 +59,13 @@ test('buildProofPrompt points at words missing from the dictionary', () => {
   const day = good(); day.leo.text += 'Будь подозетрительно добр.';
   assert.match(buildProofPrompt(day), /leo\.text: подозетрительно/);
   assert.doesNotMatch(buildProofPrompt(good()), /нет в словаре/);
+});
+
+test('buildWordsPrompt shows only the texts with unknown words', () => {
+  const day = good(); day.leo.text += 'Помогай, не ждя награды.'; day.virgo.headline = 'Тихий вечер';
+  const prompt = buildWordsPrompt(day);
+  assert.match(prompt, /leo\.text: ждя/);
+  assert.doesNotMatch(prompt, /Тихий вечер/);
 });
 
 test('applyFixes makes small corrections and skips the doubtful ones', () => {
