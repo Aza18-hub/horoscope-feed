@@ -7,6 +7,8 @@
     "test": "node --test"
   },
   "dependencies": {
-    "astronomy-engine": "2.1.19"
+    "astronomy-engine": "2.1.19",
+    "dictionary-ru": "3.0.0",
+    "nspell": "2.1.5"
   }
 }

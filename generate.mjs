@@ -2,6 +2,8 @@
 import { readFile, writeFile } from 'node:fs/promises';
 import { pathToFileURL } from 'node:url';
 import { Ecliptic, GeoVector } from 'astronomy-engine';
+import ru from 'dictionary-ru';
+import nspell from 'nspell';
 
 export const SIGNS = [
   'aries', 'taurus', 'gemini', 'cancer', 'leo', 'virgo',
@@ -131,6 +133,65 @@ export function validateDay(value) {
   return day;
 }
 
+const FIELDS = ['headline', 'text', 'optimist', 'pessimist'];
+/** Correct words that the dictionary lacks, and the "i" of "точки над i". */
+const KNOWN = new Set(['i', 'овне', 'эго', 'перфекционизм']);
+let speller;
+
+/** Words missing from the Russian dictionary: mostly typos, sometimes just rare words. */
+export function unknownWords(text) {
+  speller ??= nspell(Buffer.from(ru.aff), Buffer.from(ru.dic));
+  const words = new Set(text.match(/[a-zа-яё]+/gi) ?? []);
+  return [...words].filter((w) => !KNOWN.has(w.toLowerCase()) && !speller.correct(w) && !speller.correct(w.toLowerCase()));
+}
+
+export function buildProofPrompt(day) {
+  const texts = Object.fromEntries(SIGNS.map((s) => [s, Object.fromEntries(FIELDS.map((k) => [k, day[s][k]]))]));
+  const suspects = SIGNS.flatMap((s) => FIELDS.flatMap((k) => unknownWords(day[s][k]).map((w) => `${s}.${k}: ${w}`)));
+  return `Ты корректор русского языка. Найди в гороскопах ошибки и предложи точечные исправления.
+
+Исправляй только:
+- опечатки и несуществующие слова;
+- неверные падежи, согласование, слитное и раздельное написание;
+- иностранные слова посреди русского текста;
+- обращение на "вы" вместо "ты";
+- прошедшее время или краткое прилагательное о читателе только в мужском роде: дай обе формы, например "ты забыл" → "ты {забыл|забыла}".
+
+Стиль, содержание, порядок слов и шутки не меняй. Запись {готов|готова} — это мужская и женская форма, она правильная; внутри неё тоже бывают опечатки. Букву "е" вместо "ё" ошибкой не считай.
+${suspects.length ? `\nЭтих слов нет в словаре. Проверь каждое: это либо опечатка, либо просто редкое слово.\n${suspects.join('\n')}\n` : ''}
+Тексты:
+${JSON.stringify(texts)}
+
+Ответь только JSON-объектом {"fixes": [{"sign": string, "field": string, "wrong": string, "right": string}]}. wrong — точная цитата из текста, от 1 до 6 слов, которая встречается в нём один раз. right — чем её заменить. Если ошибок нет, верни {"fixes": []}.`;
+}
+
+/** Applies small corrections only; anything doubtful is skipped, so proofreading can never spoil a text. */
+export function applyFixes(day, fixes) {
+  const next = structuredClone(day);
+  let applied = 0;
+  for (const fix of Array.isArray(fixes) ? fixes : []) {
+    const { sign, field, wrong, right } = fix ?? {};
+    if (!SIGNS.includes(sign) || !FIELDS.includes(field) || typeof wrong !== 'string' || typeof right !== 'string') continue;
+    if (!wrong.trim() || !right.trim() || wrong === right || /\n/.test(wrong + right)) continue;
+    // Both gender forms take more room than one.
+    const room = /\{/.test(right) && !/\{/.test(wrong) ? 30 : 10;
+    if (wrong.length > 100 || Math.abs(right.length - wrong.length) > room) continue;
+    const before = unknownWords(wrong);
+    if (unknownWords(right).some((w) => !before.includes(w))) continue;
+
+    const quote = new RegExp(`(?<![а-яё])${wrong.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?![а-яё])`, 'gi');
+    const places = [...next[sign][field].matchAll(quote)].filter((m) => m[0] === wrong);
+    if (places.length !== 1) continue;
+    const at = places[0].index;
+    const text = next[sign][field].slice(0, at) + right + next[sign][field].slice(at + wrong.length);
+    // Nested or broken braces.
+    if (/[{}|]/.test(text.replace(GENDER_FORMS, '$1'))) continue;
+    next[sign][field] = text;
+    applied++;
+  }
+  return { day: validateDay(next), applied };
+}
+
 async function ask(model, prompt, key) {
   const res = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`, {
     method: 'POST',
@@ -162,6 +223,22 @@ async function generateDay(day, key, neighbours, models) {
   throw last;
 }
 
+async function proofread(day, key) {
+  let last;
+  for (const model of MODELS) {
+    try {
+      const { fixes } = await ask(model.trim(), buildProofPrompt(day), key);
+      if (!Array.isArray(fixes)) throw new Error('нет списка исправлений');
+      return applyFixes(day, fixes);
+    } catch (e) {
+      last = e;
+      console.warn(`Проверка, ${model.trim()}: ${e.message}`);
+      await sleep(10_000);
+    }
+  }
+  throw last;
+}
+
 async function main() {
   const key = process.env.GEMINI_API_KEY;
   if (!key) throw new Error('Не задан GEMINI_API_KEY');
@@ -170,21 +247,23 @@ async function main() {
     if (e.code === 'ENOENT') return '{"days":{}}';
     throw e;
   }));
-  // Published days change only with the style: a forecast seen as "tomorrow" must be the same "today".
+  // Published days change only with the style or to fix a typo: a forecast seen as "tomorrow" must be the same "today".
   const days = {};
   const styles = {};
+  const proofed = {};
   const missing = [];
   for (let i = -DAYS_BACK; i <= DAYS_AHEAD; i++) {
     const day = dayKey(i);
     if (old.days[day]) {
       days[day] = old.days[day]; // stays published until the new text is ready
       styles[day] = old.styles?.[day] ?? 1;
+      if (old.proofed?.[day]) proofed[day] = true;
     }
     if (old.days[day] ? i >= 0 && styles[day] !== STYLE : i >= -1) missing.push(day);
   }
   const save = () => {
     const sorted = Object.fromEntries(Object.entries(days).sort(([a], [b]) => (a < b ? -1 : 1)));
-    return writeFile(FILE, JSON.stringify({ version: 1, updatedAt: new Date().toISOString(), styles, days: sorted }, null, 1) + '\n');
+    return writeFile(FILE, JSON.stringify({ version: 1, updatedAt: new Date().toISOString(), styles, proofed, days: sorted }, null, 1) + '\n');
   };
 
   await save();
@@ -198,6 +277,7 @@ async function main() {
       const near = [-1, 1].map((n) => dayKey(n, new Date(`${day}T00:00:00Z`)));
       days[day] = await generateDay(day, key, near.filter((d) => styles[d] === STYLE).map((d) => days[d]), models);
       styles[day] = STYLE;
+      delete proofed[day];
     } catch (e) {
       failed++;
       if (models.length === 1 && e.message.startsWith('HTTP 429')) {
@@ -210,6 +290,21 @@ async function main() {
     await save();
     console.log(`${day}: готово`);
     await sleep(6_000); // stay under the free per-minute limit
+  }
+  // A day that could not be proofread stays published as it is, and the next run tries again.
+  for (const day of Object.keys(days).sort().filter((d) => d >= dayKey(0) && !proofed[d])) {
+    try {
+      const result = await proofread(days[day], key);
+      days[day] = result.day;
+      proofed[day] = true;
+      await save();
+      const left = SIGNS.flatMap((s) => FIELDS.flatMap((k) => unknownWords(days[day][s][k])));
+      console.log(`${day}: проверено, исправлено ${result.applied}${left.length ? `, нет в словаре: ${left.join(', ')}` : ''}`);
+      await sleep(6_000);
+    } catch (e) {
+      console.warn(`${day}: проверка отложена до следующего запуска`);
+      if (e.message.startsWith('HTTP 429')) break;
+    }
   }
   if (failed) {
     console.error(`Не удалось создать дней: ${failed}`);

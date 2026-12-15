@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { SIGNS, buildPrompt, dayKey, influences, sky, validateDay, wholeWords } from './generate.mjs';
+import { SIGNS, applyFixes, buildPrompt, buildProofPrompt, dayKey, influences, sky, unknownWords, validateDay, wholeWords } from './generate.mjs';
 
 const good = () => Object.fromEntries(SIGNS.map((s) => [s, {
   headline: 'Не спорь до обеда.', text: 'Сегодня состоится важный разговор. '.repeat(12),
@@ -47,6 +47,43 @@ test('wholeWords repairs endings in braces', () => {
   assert.equal(wholeWords('забыл{|а}'), '{забыл|забыла}');
   assert.equal(wholeWords('собирал{ся|ась}'), '{собирался|собиралась}');
   assert.equal(wholeWords('ты {готов|готова}, {сам|сама}'), 'ты {готов|готова}, {сам|сама}');
+});
+
+test('unknownWords finds typos and leaves real words alone', () => {
+  assert.deepEqual(unknownWords('Ты {готов|годова} навесть порядок в своём inner мире'), ['годова', 'навесть', 'inner']);
+  assert.deepEqual(unknownWords('Кто-то из-за Луны в Овне расставит точки над i'), []);
+});
+
+test('buildProofPrompt points at words missing from the dictionary', () => {
+  const day = good(); day.leo.text += 'Будь подозетрительно добр.';
+  assert.match(buildProofPrompt(day), /leo\.text: подозетрительно/);
+  assert.doesNotMatch(buildProofPrompt(good()), /нет в словаре/);
+});
+
+test('applyFixes makes small corrections and skips the doubtful ones', () => {
+  const day = good();
+  day.leo.headline = 'Ты {готов|годова} к спору';
+  day.virgo.headline = 'Друзья в твого доме';
+  day.pisces.headline = 'Ты забыл о главном';
+  const fix = (sign, wrong, right, field = 'headline') => ({ sign, field, wrong, right });
+  const { day: next, applied } = applyFixes(day, [
+    fix('leo', '{готов|годова}', '{готов|готова}'),
+    fix('virgo', 'твого', 'твоём'),
+    fix('pisces', 'забыл', '{забыл|забыла}'),
+    fix('aries', 'обеда', 'абеда'), // brings in a typo
+    fix('aries', 'обеда', 'обеда, а лучше вообще никогда в жизни'), // rewrites
+    fix('aries', 'обед', 'ужин'), // part of a word
+    fix('aries', 'разговор', 'спор', 'text'), // occurs many times
+    fix('aries', 'обеда', 'обеда}'), // breaks the braces
+    fix('nobody', 'a', 'b'), fix('aries', 'a', 'b', 'love'), {},
+  ]);
+  assert.equal(applied, 3);
+  assert.equal(next.leo.headline, 'Ты {готов|готова} к спору');
+  assert.equal(next.virgo.headline, 'Друзья в твоём доме');
+  assert.equal(next.pisces.headline, 'Ты {забыл|забыла} о главном');
+  assert.equal(next.aries.headline, 'Не спорь до обеда');
+  assert.equal(day.virgo.headline, 'Друзья в твого доме');
+  assert.equal(applyFixes(good(), undefined).applied, 0);
 });
 
 test('validateDay rejects broken answers', () => {
