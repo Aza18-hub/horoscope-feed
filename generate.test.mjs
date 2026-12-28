@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { SIGNS, applyFixes, buildPrompt, buildProofPrompt, buildWordsPrompt, dayKey, influences, sky, unknownWords, validateDay, wholeWords } from './generate.mjs';
+import { SIGNS, applyFixes, buildPrompt, buildProofPrompt, buildWordsPrompt, dayKey, generateDay, influences, pause, sky, unknownWords, validateDay, wholeWords } from './generate.mjs';
 
 const good = () => Object.fromEntries(SIGNS.map((s) => [s, {
   headline: 'Не спорь до обеда.', text: 'Сегодня состоится важный разговор. '.repeat(12),
@@ -23,13 +23,77 @@ test('influences count spheres from the reader\'s own sign', () => {
   assert.equal(lines.length, 12);
   assert.match(lines[7], /^Скорпион: .*Венера — настроение/);
   assert.match(lines[1], /^Телец: .*Венера — брак/);
-  const events = lines.map((l) => l.match(/событие дня: ([^;]+)/)[1]);
+  const events = lines.map((l) => l.match(/предскажи: ([^;]+)/)[1]);
   assert.equal(new Set(events).size, 12);
 });
 
 test('buildPrompt lists the headlines of neighbouring days', () => {
   assert.doesNotMatch(buildPrompt('2026-12-08'), /соседних дней/);
   assert.match(buildPrompt('2026-12-08', [good()]), /соседних дней.*Не спорь до обеда/);
+});
+
+test('buildPrompt can ask for some of the signs', () => {
+  const prompt = buildPrompt('2026-12-08', [], ['leo', 'pisces']);
+  assert.match(prompt, /для знаков: Лев, Рыбы\./);
+  assert.match(prompt, /с ключами leo, pisces\./);
+  assert.match(prompt, /^Рыбы: начни/m);
+  assert.doesNotMatch(prompt, /^Овен: начни/m);
+});
+
+test('the examples in the prompt are as long as the texts must be', () => {
+  const examples = [...buildPrompt('2026-12-08').matchAll(/^Пример \w+:\n"(.+)"$/gm)].map((m) => m[1].replaceAll('\\n\\n', '\n\n'));
+  assert.equal(examples.length, 3);
+  for (const e of examples) assert.ok(e.length >= 600 && e.length <= 800, `${e.length}: ${e.slice(0, 40)}`);
+});
+
+/** Answers each request with the next item: a day, or [status, body] for an error. Returns the prompts that were sent. */
+function fakeGemini(t, answers) {
+  const prompts = [];
+  pause.ms = 0;
+  t.mock.method(globalThis, 'fetch', async (_, { body }) => {
+    prompts.push(JSON.parse(body).contents[0].parts[0].text);
+    const next = answers[prompts.length - 1];
+    if (Array.isArray(next)) return new Response(next[1], { status: next[0] });
+    return Response.json({ candidates: [{ content: { parts: [{ text: JSON.stringify(next) }] } }] });
+  });
+  t.mock.method(console, 'warn', () => {});
+  return prompts;
+}
+const long = () => {
+  const day = good();
+  for (const s of SIGNS) for (const k of ['text', 'optimist', 'pessimist']) day[s][k] = day[s][k].repeat(2).trim();
+  return day;
+};
+
+test('generateDay keeps good signs and asks again only for the failed ones', async (t) => {
+  const first = long(); delete first.leo; first.virgo.pessimist = 'Коротко.';
+  const prompts = fakeGemini(t, [first, long()]);
+  const day = await generateDay('2026-12-08', 'key', [], ['model-a']);
+  assert.deepEqual(Object.keys(day), SIGNS);
+  assert.equal(prompts.length, 2);
+  assert.match(prompts[1], /с ключами leo, virgo\./);
+});
+
+test('generateDay gives a short text one more chance and then accepts it', async (t) => {
+  const short = long(); short.aries.optimist = 'Сегодня состоится важный разговор. '.repeat(11).trim();
+  const prompts = fakeGemini(t, [short, { aries: short.aries }]);
+  const day = await generateDay('2026-12-08', 'key', [], ['model-b']);
+  assert.equal(prompts.length, 2);
+  assert.equal(day.aries.optimist, short.aries.optimist);
+});
+
+test('generateDay stops at the daily limit and waits out the others', async (t) => {
+  const limit = (id) => [429, JSON.stringify({ error: { code: 429, details: [{ violations: [{ quotaId: id }] }] } })];
+  let prompts = fakeGemini(t, [limit('GenerateRequestsPerMinutePerProjectPerModel-FreeTier'), long()]);
+  await generateDay('2026-12-08', 'key', [], ['model-c']);
+  assert.equal(prompts.length, 2);
+  t.mock.restoreAll();
+  prompts = fakeGemini(t, [limit('GenerateRequestsPerDayPerProjectPerModel-FreeTier'), long(), long()]);
+  await assert.rejects(generateDay('2026-12-08', 'key', [], ['model-c']), /HTTP 429/);
+  assert.equal(prompts.length, 1);
+  // The spare model takes over for a day that has no text yet.
+  await generateDay('2026-12-08', 'key', [], ['model-c', 'model-d']);
+  assert.equal(prompts.length, 2);
 });
 
 test('validateDay separates paragraphs with one empty line', () => {

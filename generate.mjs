@@ -33,14 +33,23 @@ const EVENTS = [
 ];
 
 /** Increase after changing the style in buildPrompt: days written in an older style are rewritten, today included. */
-const STYLE = 4;
+const STYLE = 5;
 /** Increase after improving the proofreading: the days ahead are checked again. */
 const PROOF = 2;
 const DAYS_BACK = 2; // "yesterday" is still needed for the evening vote, in every time zone
 const DAYS_AHEAD = 9; // a week of forecasts plus a reserve in case a run fails
 const FILE = new URL('./horoscopes.json', import.meta.url);
-const MODELS = (process.env.GEMINI_MODELS || 'gemini-3.6-flash,gemini-3.5-flash-lite').split(',');
+const MODELS = (process.env.GEMINI_MODELS || 'gemini-3.6-flash,gemini-3.5-flash-lite').split(',').map((m) => m.trim());
+const MIN_LENGTH = 350; // shorter texts are rejected
+const GOOD_LENGTH = 480; // shorter texts are worth one more request
+// The workflow stops the job after 60 minutes. The rest is done by the next run.
+const WRITE_MINUTES = 35;
+const PROOF_MINUTES = 45;
 
+/** Models whose daily limit is used up: asking them again in this run is a waste of time. */
+const spent = new Set();
+/** Pause before a repeated request, multiplied by its number. Tests set it to 0. */
+export const pause = { ms: 15_000 };
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 export function dayKey(offset, now = new Date()) {
@@ -60,39 +69,42 @@ export function influences(day) {
   const planets = sky(day).split(', ').map((x) => x.split(': ')).filter(([name]) => ['Луна', 'Меркурий', 'Венера', 'Марс'].includes(name));
   const n = Math.round(Date.parse(day) / 86400_000);
   return SIGNS_RU.map((sign, i) =>
-    `${sign}: начни ${OPENINGS[(n + i) % OPENINGS.length]}; событие дня: ${EVENTS[(n * 5 + i) % EVENTS.length]}; ${planets.map(([name, at]) => `${name} — ${SPHERES[(SIGNS_RU.indexOf(at) - i + 12) % 12]}`).join('; ')}`,
+    `${sign}: начни ${OPENINGS[(n + i) % OPENINGS.length]}; предскажи: ${EVENTS[(n * 5 + i) % EVENTS.length]}; ${planets.map(([name, at]) => `${name} — ${SPHERES[(SIGNS_RU.indexOf(at) - i + 12) % 12]}`).join('; ')}`,
   ).join('\n');
 }
 
-/** `neighbours`: the days before and after, whose headlines must not be repeated. */
-export function buildPrompt(day, neighbours = []) {
+/** `neighbours`: the days before and after, whose headlines must not be repeated. `signs`: the ones still to be written. */
+export function buildPrompt(day, neighbours = [], signs = SIGNS) {
   const used = neighbours.flatMap((d) => SIGNS.map((s) => d[s].headline));
-  return `Ты составляешь ежедневный гороскоп для массовой газеты, который читают всей страной. Напиши прогноз на ${day} для всех 12 знаков на русском языке.
+  const plan = influences(day).split('\n').filter((_, i) => signs.includes(SIGNS[i])).join('\n');
+  return `Ты составляешь ежедневный гороскоп для массовой газеты, который читают всей страной. Напиши прогноз на ${day} на русском языке для знаков: ${signs.map((s) => SIGNS_RU[SIGNS.indexOf(s)]).join(', ')}.
 
 Манера: классический газетный гороскоп. Простые ясные фразы о том, что волнует каждого: работа, начальство и коллеги, деньги и покупки, любовь, семья, друзья, отдых. Что ждёт человека, что удастся, чего лучше избегать и что делать. Уверенно, доброжелательно, по делу. Читатель должен узнать свою обычную жизнь.
 
 План для каждого знака: с чего начать text, какое событие предсказать и на какие темы влияют планеты, то есть о чём сказать подробнее. Это подсказки для тебя, не переписывай их дословно:
-${influences(day)}
+${plan}
 
-Пример text (не копируй его фразы):
-"День подходит для работы и договорённостей. Дело, которое долго стояло на месте, наконец сдвинется, и твои старания заметит начальство. Новые обязанности лучше обсудить сразу, а не соглашаться на всё подряд.\\n\\nС деньгами спокойно: возможно небольшое поступление, но крупные покупки разумнее отложить.\\n\\nВ отношениях важнее слушать, чем спорить. В паре поможет откровенный разговор, а если сердце свободно, кто-то из знакомых проявит больше внимания, чем обычно. Вечер хорошо провести с близкими. Совет дня: начни с самого важного дела."
+Примеры показывают манеру и длину: пиши не короче их. Их фразы не копируй.
+Пример text:
+"День подходит для работы и договорённостей. Дело, которое долго стояло на месте, наконец сдвинется, и твои старания заметит начальство. Новые обязанности лучше обсудить сразу, а не соглашаться на всё подряд. Коллеги помогут, если попросить прямо.\\n\\nС деньгами спокойно: возможно небольшое поступление, но крупные покупки разумнее отложить. Не давай в долг тем, кто ещё не вернул прежнее.\\n\\nВ отношениях важнее слушать, чем спорить. В паре поможет откровенный разговор, а если сердце свободно, кто-то из знакомых проявит больше внимания, чем обычно. Вечер хорошо провести с близкими: дома тебя ждут поддержка и покой. Совет дня: начни с самого важного дела."
 Пример optimist:
-"Сегодня получится почти всё, за что возьмёшься. На работе тебя услышат с первого раза, а задача, которой все избегали, решится быстро и принесёт похвалу. Начальство увидит, на кого можно положиться.\\n\\nС деньгами тоже хорошие новости: доход порадует, и на приятную покупку хватит без сожалений.\\n\\nДома тепло и спокойно. Любимый человек сам сделает шаг навстречу, старая обида забудется. Если сердце свободно, новое знакомство легко станет чем-то большим."
+"Сегодня получится почти всё, за что возьмёшься. На работе тебя услышат с первого раза, а задача, которой все избегали, решится быстро и принесёт похвалу. Начальство увидит, на кого можно положиться, и скоро предложит тебе что-то интереснее. Коллеги поддержат без лишних просьб.\\n\\nС деньгами тоже хорошие новости: доход порадует, и на приятную покупку хватит без сожалений. Всё, что удастся отложить сегодня, быстро станет заметной суммой.\\n\\nДома тепло и спокойно. Любимый человек сам сделает шаг навстречу, старая обида забудется, а родные поддержат твои планы. Если сердце свободно, новое знакомство легко станет чем-то большим. К вечеру останется приятное чувство, что всё идёт как надо."
 Пример pessimist:
-"На работе все срочно вспомнят, что ты существуешь. Дел прибавится, благодарности нет, а твоя давняя идея внезапно придёт в голову начальству. Остаётся поздравить начальство.\\n\\nДеньги ведут себя как гости: пришли, посидели и уже собираются уходить. Провожай их помедленнее.\\n\\nВ любви спор о пустяках продлится дольше самих пустяков. Победить можно, но мириться всё равно придётся тебе. Утешает одно: вечером всё это можно будет назвать жизненным опытом."
+"На работе все срочно вспомнят, что ты существуешь. Дел прибавится, благодарности нет, а твоя давняя идея внезапно придёт в голову начальству. Остаётся поздравить начальство с таким успехом. Коллеги обещают помочь, и это самое смешное, что они скажут за день.\\n\\nДеньги ведут себя как гости: пришли, посидели и уже собираются уходить. Провожай их помедленнее. Экономить, конечно, можно, но обычно это решение приходит сразу после покупки.\\n\\nВ любви спор о пустяках продлится дольше самих пустяков. Победить можно, но мириться всё равно придётся тебе. Родня даст совет, о котором никто не просил, и обидится, если его не послушать. Утешает одно: вечером всё это можно будет назвать жизненным опытом."
 
 Требования к каждому знаку:
 - headline: главная мысль дня простыми словами, 3-7 слов, до 60 символов, без названия знака и точки в конце. Например: "Удачный день для работы и покупок".
-- text: основной прогноз, 500-800 символов, три абзаца, между ними пустая строка (\\n\\n в JSON). Обязательно есть работа, деньги, любовь или семья, а в конце короткий совет. Порядок тем меняй от знака к знаку.
-- optimist: тот же день в самом светлом варианте, 500-700 символов, два-три абзаца с пустой строкой между ними. Обязательно есть работа, деньги и отношения. Радостно и щедро, но теми же простыми словами.
-- pessimist: тот же день глазами ворчуна, 500-700 символов, два-три абзаца с пустой строкой между ними. Обязательно есть работа, деньги и отношения. Понятный чёрный юмор о начальстве, деньгах, любви и родне, в каждом абзаце шутка. Без нравоучений. Смешно, а не страшно.
+- text: основной прогноз, 600-800 символов, три абзаца, между ними пустая строка (\\n\\n в JSON). Обязательно есть работа, деньги, любовь или семья, а в конце короткий совет. Порядок тем меняй от знака к знаку.
+- optimist: тот же день в самом светлом варианте, 600-800 символов: 9-11 предложений, ровно три абзаца с пустой строкой между ними. Один абзац о работе, один о деньгах, один об отношениях и семье, в любом порядке. Радостно и щедро, но теми же простыми словами.
+- pessimist: тот же день глазами ворчуна, 600-800 символов: 9-11 предложений, ровно три абзаца с пустой строкой между ними. Один абзац о работе, один о деньгах, один об отношениях и семье, в любом порядке. Понятный чёрный юмор о начальстве, деньгах, любви и родне, в каждом абзаце шутка. Шути о поступках людей, а не о вещах. Без нравоучений. Смешно, а не страшно.
+- Каждый text, optimist и pessimist короче 500 символов считается незаконченным. Допиши его до нужной длины.
 - Все три текста рассказывают об одном и том же дне и одном событии.
-- Говори общо, без подробностей. Нельзя: профессии и должности кроме начальства и коллег, конкретные предметы, еда, одежда, суммы, точное время, имена, случайные сценки (сантехник, курьер, автобус, поломка, соседи, домашние животные).
+- Говори общо, без подробностей. Нельзя: профессии и должности кроме начальства и коллег, конкретные предметы, книги и бумаги, посуда, еда и напитки, одежда, суммы, точное время, имена, случайные сценки (сантехник, курьер, автобус, поломка, соседи, домашние животные).
 - Нельзя поэзию и загадочность: сад, снег, море, огонь, дорога, "свет мечты", "магнетическая сила", "тайные знаки судьбы", "энергия Вселенной". Не украшай, говори прямо.
 - Планеты: в большинстве текстов их нет совсем. Можно изредка написать "звёзды советуют" или один раз назвать планету, если это верно. Положения планет в этот день: ${sky(day)}. Не упоминай аспекты, ретроградность, затмения, фазы Луны и номера домов.
 - Только "ты", "твой", "тебе". Ни разу не пиши "вы", "ваш", "вам".
 - Канцелярит запрещён: "сфера", "область", "активизирует", "стимулирует", "выходит на первый план", "концентрирует", "акцентирует", "ресурсы", "профессиональная деятельность", "продуктивность", "перспективы". Скажи то же простыми словами.
-- Событие дня из плана вплети в text своими словами. Оно должно быть таким, чтобы вечером можно было сказать, сбылось оно или нет.
+- То, что в плане стоит после "предскажи", вплети в text своими словами, каждый раз по-новому. Не пиши "событие дня", "событием дня станет". Предсказание должно быть таким, чтобы вечером можно было сказать, сбылось оно или нет.
 - В любви помни и о тех, кто в паре, и о тех, кто пока без пары, но не в каждом тексте одинаковыми словами.
 - Пол читателя неизвестен. Пиши о читателе в настоящем и будущем времени, чтобы слова не зависели от пола. Если без такого слова не обойтись, дай обе формы в фигурных скобках, сначала мужскую, потом женскую, каждое слово целиком. Если формы одинаковые, скобки не нужны. Правильно: "ты {готов|готова}", "{сам|сама}", "ты {забыл|забыла}". Неправильно: "забыл{а|а}", "забыл(а)", "ты забыл". Больше нигде фигурные скобки и вертикальную черту внутри текстов не используй.
 - love, money, energy: целые числа от 1 до 5, разные у разных знаков. Они должны соответствовать тексту.
@@ -100,7 +112,7 @@ ${influences(day)}
 - Грамотный русский язык. Перечитай каждый текст и исправь опечатки, несуществующие слова и неверные падежи.
 - Нельзя: здоровье, лекарства и диагнозы, смерть, беременность, советы по инвестициям, кредитам и ставкам, политика, религия, запугивание, имена реальных астрологов. О самочувствии можно сказать только так: сил много или пора отдохнуть.
 ${used.length ? `\nЗаголовки соседних дней, не повторяй их: ${used.join('; ')}.\n` : ''}
-Ответь только JSON-объектом с ключами ${SIGNS.join(', ')}. Значение каждого ключа: {"headline": string, "text": string, "optimist": string, "pessimist": string, "love": number, "money": number, "energy": number}.`;
+Ответь только JSON-объектом с ключами ${signs.join(', ')}. Значение каждого ключа: {"headline": string, "text": string, "optimist": string, "pessimist": string, "love": number, "money": number, "energy": number}.`;
 }
 
 const GENDER_FORMS = /\{([^{}|]*)\|([^{}|]*)\}/g;
@@ -121,26 +133,26 @@ function checkText(name, value, min, max) {
   return text;
 }
 
-export function validateDay(value) {
-  const day = {};
-  for (const sign of SIGNS) {
-    const f = value?.[sign];
-    if (!f) throw new Error(`нет знака ${sign}`);
-    const headline = checkText(`${sign} headline`, f.headline, 5, 90).replace(/\.$/, '');
-    const text = checkText(`${sign} text`, f.text, 350, 1200);
-    const optimist = checkText(`${sign} optimist`, f.optimist, 350, 1200);
-    const pessimist = checkText(`${sign} pessimist`, f.pessimist, 350, 1200);
-    for (const k of ['love', 'money', 'energy']) {
-      if (!Number.isInteger(f[k]) || f[k] < 1 || f[k] > 5) throw new Error(`${sign}: плохая оценка ${k}`);
-    }
-    day[sign] = { headline, text, optimist, pessimist, love: f.love, money: f.money, energy: f.energy };
+function validateSign(sign, f) {
+  if (!f) throw new Error(`нет знака ${sign}`);
+  const headline = checkText(`${sign} headline`, f.headline, 5, 90).replace(/\.$/, '');
+  const [text, optimist, pessimist] = LONG.map((k) => checkText(`${sign} ${k}`, f[k], MIN_LENGTH, 1200));
+  for (const k of ['love', 'money', 'energy']) {
+    if (!Number.isInteger(f[k]) || f[k] < 1 || f[k] > 5) throw new Error(`${sign}: плохая оценка ${k}`);
   }
-  return day;
+  return { headline, text, optimist, pessimist, love: f.love, money: f.money, energy: f.energy };
 }
+
+export function validateDay(value) {
+  return Object.fromEntries(SIGNS.map((s) => [s, validateSign(s, value?.[s])]));
+}
+
+const LONG = ['text', 'optimist', 'pessimist'];
+const shortest = (f) => Math.min(...LONG.map((k) => f[k].replace(GENDER_FORMS, '$1').length));
 
 const FIELDS = ['headline', 'text', 'optimist', 'pessimist'];
 /** Correct words that the dictionary lacks, and the "i" of "точки над i". */
-const KNOWN = new Set(['i', 'овне', 'эго', 'перфекционизм']);
+const KNOWN = new Set(['i', 'овне', 'эго', 'перфекционизм', 'водолеи', 'водолеев', 'водолеям', 'водолеями', 'водолеях']);
 let speller;
 
 /** Words missing from the Russian dictionary: mostly typos, sometimes just rare words. */
@@ -229,37 +241,57 @@ async function ask(model, prompt, key) {
     }),
     signal: AbortSignal.timeout(240_000),
   });
-  if (!res.ok) throw new Error(`HTTP ${res.status}: ${(await res.text()).slice(0, 300)}`);
+  if (!res.ok) {
+    const answer = await res.text();
+    if (res.status === 429 && /PerDay/i.test(answer)) spent.add(model);
+    throw new Error(`HTTP ${res.status}: ${answer.replace(/\s+/g, ' ').slice(0, 300)}`);
+  }
   const body = await res.json();
   const parts = body.candidates?.[0]?.content?.parts ?? [];
   return JSON.parse(parts.filter((p) => !p.thought).map((p) => p.text ?? '').join(''));
 }
 
-async function generateDay(day, key, neighbours, models) {
+/** Good signs are kept, so a repeated request asks only for the ones that failed. */
+export async function generateDay(day, key, neighbours, models) {
+  const done = {};
   let last;
   for (let attempt = 0; attempt < 4; attempt++) {
-    const model = models[attempt % models.length].trim();
+    // A short text gets one more chance, then it is accepted as it is.
+    const signs = SIGNS.filter((s) => !done[s] || (attempt < 2 && shortest(done[s]) < GOOD_LENGTH));
+    const free = models.filter((m) => !spent.has(m));
+    if (!signs.length || !free.length) break;
+    if (attempt) await sleep(pause.ms * attempt);
+    const model = free[attempt % free.length];
     try {
-      return validateDay(await ask(model, buildPrompt(day, neighbours), key));
+      const answer = await ask(model, buildPrompt(day, neighbours, signs), key);
+      for (const s of signs) {
+        try {
+          const next = validateSign(s, answer?.[s]);
+          if (!done[s] || shortest(next) > shortest(done[s])) done[s] = next;
+        } catch (e) {
+          last = e;
+          console.warn(`${day} ${model}: ${e.message}`);
+        }
+      }
     } catch (e) {
       last = e;
       console.warn(`${day} ${model}: ${e.message}`);
-      await sleep(15_000 * (attempt + 1));
     }
   }
-  throw last;
+  if (SIGNS.some((s) => !done[s])) throw last ?? new Error('дневной лимит исчерпан');
+  return validateDay(done);
 }
 
 async function proofread(day, key, prompt) {
-  let last;
-  for (const model of MODELS) {
+  let last = new Error('дневной лимит исчерпан');
+  for (const model of MODELS.filter((m) => !spent.has(m))) {
     try {
-      const { fixes } = await ask(model.trim(), prompt, key);
+      const { fixes } = await ask(model, prompt, key);
       if (!Array.isArray(fixes)) throw new Error('нет списка исправлений');
       return applyFixes(day, fixes);
     } catch (e) {
       last = e;
-      console.warn(`Проверка, ${model.trim()}: ${e.message}`);
+      console.warn(`Проверка, ${model}: ${e.message}`);
       await sleep(10_000);
     }
   }
@@ -294,23 +326,26 @@ async function main() {
   };
 
   await save();
+  const started = Date.now();
+  const late = (minutes) => Date.now() - started > minutes * 60_000;
   let failed = 0;
   // Days without any text come first.
   missing.sort((a, b) => !!days[a] - !!days[b]);
   for (const day of missing) {
     // A day that already has a text waits for the best model instead of being rewritten by the spare one.
     const models = days[day] ? MODELS.slice(0, 1) : MODELS;
+    if (late(WRITE_MINUTES) || models.every((m) => spent.has(m))) {
+      console.log(`${day} и дальше: перепишет следующий запуск`);
+      break;
+    }
     try {
       const near = [-1, 1].map((n) => dayKey(n, new Date(`${day}T00:00:00Z`)));
       days[day] = await generateDay(day, key, near.filter((d) => styles[d] === STYLE).map((d) => days[d]), models);
       styles[day] = STYLE;
       delete proofed[day];
-    } catch (e) {
-      failed++;
-      if (models.length === 1 && e.message.startsWith('HTTP 429')) {
-        console.error('Дневной лимит исчерпан, остальные дни перепишет следующий запуск');
-        break;
-      }
+    } catch {
+      // Waiting for tomorrow's limit is normal while the old text is still published.
+      if (!days[day] || !models.every((m) => spent.has(m))) failed++;
       continue;
     }
     // Saved after every day, so a run stopped by the time limit keeps its progress.
@@ -320,6 +355,10 @@ async function main() {
   }
   // A day that could not be proofread stays published as it is, and the next run tries again.
   for (const day of Object.keys(days).sort().filter((d) => d >= dayKey(0) && proofed[d] !== PROOF)) {
+    if (late(PROOF_MINUTES) || MODELS.every((m) => spent.has(m))) {
+      console.log(`${day} и дальше: проверит следующий запуск`);
+      break;
+    }
     try {
       let applied = 0;
       for (const build of [buildProofPrompt, buildWordsPrompt]) {
@@ -334,8 +373,7 @@ async function main() {
       await save();
       console.log(`${day}: проверено, исправлено ${applied}. Нет в словаре: ${suspectsOf(days[day]).join(', ') || 'всё есть'}`);
     } catch (e) {
-      console.warn(`${day}: проверка отложена до следующего запуска`);
-      if (e.message.startsWith('HTTP 429')) break;
+      console.warn(`${day}: проверка отложена до следующего запуска (${e.message.slice(0, 80)})`);
     }
   }
   if (failed) {
