@@ -4,7 +4,7 @@ import { SIGNS, applyFixes, buildPrompt, buildProofPrompt, buildWordsPrompt, day
 
 const good = () => Object.fromEntries(SIGNS.map((s) => [s, {
   headline: 'Не спорь до обеда.', text: 'Сегодня состоится важный разговор. '.repeat(12),
-  optimist: 'Ты {готов|готова} к лучшему дню. '.repeat(6), pessimist: 'Чужие обещания растают к вечеру. '.repeat(6), love: 3, money: 4, energy: 5,
+  optimist: 'Ты {готов|готова} к лучшему дню. '.repeat(16), pessimist: 'Чужие обещания растают к вечеру. '.repeat(12), love: 3, money: 4, energy: 5,
 }]));
 
 test('dayKey crosses months', () => {
@@ -21,8 +21,8 @@ test('influences count spheres from the reader\'s own sign', () => {
   // Venus is in Scorpio on this day: the reader's own sign for Scorpio, the seventh from Taurus.
   const lines = influences('2026-12-08').split('\n');
   assert.equal(lines.length, 12);
-  assert.match(lines[7], /^Скорпион: .*Венера — личность/);
-  assert.match(lines[1], /^Телец: .*Венера — партнёрство/);
+  assert.match(lines[7], /^Скорпион: .*Венера — настроение/);
+  assert.match(lines[1], /^Телец: .*Венера — брак/);
   const events = lines.map((l) => l.match(/событие дня: ([^;]+)/)[1]);
   assert.equal(new Set(events).size, 12);
 });
@@ -103,7 +103,7 @@ test('validateDay rejects broken answers', () => {
   assert.throws(() => validateDay(english), /русском/);
   const mood = good(); delete mood.cancer.pessimist;
   assert.throws(() => validateDay(mood), /cancer pessimist/);
-  const forms = good(); forms.pisces.optimist = 'Ты {готов/готова} к лучшему дню. '.repeat(6);
+  const forms = good(); forms.pisces.optimist = 'Ты {готов/готова} к лучшему дню. '.repeat(16);
   assert.throws(() => validateDay(forms), /формы пола/);
   assert.throws(() => validateDay(null));
 });
