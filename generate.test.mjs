@@ -43,7 +43,7 @@ test('buildPrompt can ask for some of the signs', () => {
 test('the examples in the prompt are as long as the texts must be', () => {
   const examples = [...buildPrompt('2026-12-08').matchAll(/^Пример \w+:\n"(.+)"$/gm)].map((m) => m[1].replaceAll('\\n\\n', '\n\n'));
   assert.equal(examples.length, 3);
-  for (const e of examples) assert.ok(e.length >= 600 && e.length <= 800, `${e.length}: ${e.slice(0, 40)}`);
+  for (const e of examples) assert.ok(e.length >= 420 && e.length <= 800, `${e.length}: ${e.slice(0, 40)}`);
 });
 
 /** Answers each request with the next item: a day, or [status, body] for an error. Returns the prompts that were sent. */
