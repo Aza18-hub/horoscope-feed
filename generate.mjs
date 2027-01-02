@@ -39,7 +39,8 @@ const STYLE = 5;
 /** Increase after improving the proofreading: the days ahead are checked again. */
 const PROOF = 2;
 const DAYS_BACK = 2; // "yesterday" is still needed for the evening vote, in every time zone
-const DAYS_AHEAD = 9; // a week of forecasts plus a reserve in case a run fails
+const DAYS_AHEAD = 10; // the week below plus two days that can wait for the best model
+const WEEK = 8; // the app shows 7 days ahead, and east of Greenwich the next day starts before the next run
 const FILE = new URL('./horoscopes.json', import.meta.url);
 const MODELS = (process.env.GEMINI_MODELS || 'gemini-3.6-flash,gemini-3.5-flash-lite').split(',').map((m) => m.trim());
 const MIN_LENGTH = 350; // shorter texts are rejected
@@ -57,6 +58,12 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 export function dayKey(offset, now = new Date()) {
   return new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate() + offset)).toISOString().slice(0, 10);
 }
+
+/** The spare model writes worse, so it is used only for a day that readers would otherwise see empty. */
+export const modelsFor = (day, hasText, now) => (!hasText && day <= dayKey(WEEK, now) ? MODELS : MODELS.slice(0, 1));
+
+/** Days that readers need, yesterday's vote included, and that have no text. */
+export const emptyDays = (days, now) => Array.from({ length: WEEK + 2 }, (_, i) => dayKey(i - 1, now)).filter((d) => !days[d]);
 
 export function sky(day) {
   const time = new Date(`${day}T12:00:00Z`);
@@ -332,12 +339,10 @@ async function main() {
   await save();
   const started = Date.now();
   const late = (minutes) => Date.now() - started > minutes * 60_000;
-  let failed = 0;
   // Days without any text come first.
   missing.sort((a, b) => !!days[a] - !!days[b]);
   for (const day of missing) {
-    // A day that already has a text waits for the best model instead of being rewritten by the spare one.
-    const models = days[day] ? MODELS.slice(0, 1) : MODELS;
+    const models = modelsFor(day, !!days[day]);
     if (late(WRITE_MINUTES) || models.every((m) => spent.has(m))) {
       console.log(`${day} и дальше: перепишет следующий запуск`);
       break;
@@ -348,8 +353,7 @@ async function main() {
       styles[day] = STYLE;
       delete proofed[day];
     } catch {
-      // Waiting for tomorrow's limit is normal while the old text is still published.
-      if (!days[day] || !models.every((m) => spent.has(m))) failed++;
+      console.log(`${day}: не получилось, попробует следующий запуск`);
       continue;
     }
     // Saved after every day, so a run stopped by the time limit keeps its progress.
@@ -380,8 +384,10 @@ async function main() {
       console.warn(`${day}: проверка отложена до следующего запуска (${e.message.slice(0, 80)})`);
     }
   }
-  if (failed) {
-    console.error(`Не удалось создать дней: ${failed}`);
+  // GitHub sends a letter about a failed run, so a run fails only when readers would see an empty day.
+  const empty = emptyDays(days);
+  if (empty.length) {
+    console.error(`Нет текста на дни: ${empty.join(', ')}`);
     process.exitCode = 1;
   }
 }

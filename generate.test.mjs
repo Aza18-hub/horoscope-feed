@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { SIGNS, applyFixes, buildPrompt, buildProofPrompt, buildWordsPrompt, dayKey, generateDay, influences, pause, sky, unknownWords, validateDay, wholeWords } from './generate.mjs';
+import { SIGNS, applyFixes, buildPrompt, buildProofPrompt, buildWordsPrompt, dayKey, emptyDays, generateDay, influences, modelsFor, pause, sky, unknownWords, validateDay, wholeWords } from './generate.mjs';
 
 const good = () => Object.fromEntries(SIGNS.map((s) => [s, {
   headline: 'Не спорь до обеда.', text: 'Сегодня состоится важный разговор. '.repeat(12),
@@ -9,6 +9,22 @@ const good = () => Object.fromEntries(SIGNS.map((s) => [s, {
 
 test('dayKey crosses months', () => {
   assert.equal(dayKey(1, new Date('2026-12-31T23:00:00Z')), '2027-01-01');
+});
+
+test('the spare model writes only the days that readers would see empty', () => {
+  const now = new Date('2026-12-30T03:17:00Z');
+  assert.equal(modelsFor('2026-12-30', false, now).length, 2);
+  assert.equal(modelsFor('2027-01-07', false, now).length, 2);
+  assert.equal(modelsFor('2027-01-08', false, now).length, 1);
+  assert.equal(modelsFor('2026-12-31', true, now).length, 1);
+});
+
+test('emptyDays covers yesterday and the week, but not the reserve', () => {
+  const now = new Date('2026-12-30T03:17:00Z');
+  const days = Object.fromEntries(Array.from({ length: 10 }, (_, i) => [dayKey(i - 1, now), {}]));
+  assert.deepEqual(emptyDays(days, now), []);
+  delete days['2026-12-29']; delete days['2027-01-07'];
+  assert.deepEqual(emptyDays(days, now), ['2026-12-29', '2027-01-07']);
 });
 
 test('sky uses real positions', () => {
