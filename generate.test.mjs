@@ -3,8 +3,8 @@ import assert from 'node:assert/strict';
 import { SIGNS, applyFixes, buildPrompt, buildProofPrompt, buildWordsPrompt, dayKey, emptyDays, generateDay, influences, modelsFor, pause, sky, unknownWords, validateDay, wholeWords } from './generate.mjs';
 
 const good = () => Object.fromEntries(SIGNS.map((s) => [s, {
-  headline: 'Не спорь до обеда.', text: 'Сегодня состоится важный разговор. '.repeat(12),
-  optimist: 'Ты {готов|готова} к лучшему дню. '.repeat(16), pessimist: 'Чужие обещания растают к вечеру. '.repeat(12), love: 3, money: 4, energy: 5,
+  headline: 'Не спорь до обеда.', text: 'Ты {готов|готова} к важному разговору. '.repeat(14),
+  pessimist: 'Чужие обещания растают к вечеру. '.repeat(12), love: 3, money: 4, energy: 5,
 }]));
 
 test('dayKey crosses months', () => {
@@ -58,7 +58,7 @@ test('buildPrompt can ask for some of the signs', () => {
 
 test('the examples in the prompt are as long as the texts must be', () => {
   const examples = [...buildPrompt('2026-12-08').matchAll(/^Пример \w+:\n"(.+)"$/gm)].map((m) => m[1].replaceAll('\\n\\n', '\n\n'));
-  assert.equal(examples.length, 3);
+  assert.equal(examples.length, 2);
   for (const e of examples) assert.ok(e.length >= 420 && e.length <= 800, `${e.length}: ${e.slice(0, 40)}`);
 });
 
@@ -77,7 +77,7 @@ function fakeGemini(t, answers) {
 }
 const long = () => {
   const day = good();
-  for (const s of SIGNS) for (const k of ['text', 'optimist', 'pessimist']) day[s][k] = day[s][k].repeat(2).trim();
+  for (const s of SIGNS) for (const k of ['text', 'pessimist']) day[s][k] = day[s][k].repeat(2).trim();
   return day;
 };
 
@@ -91,11 +91,11 @@ test('generateDay keeps good signs and asks again only for the failed ones', asy
 });
 
 test('generateDay gives a short text one more chance and then accepts it', async (t) => {
-  const short = long(); short.aries.optimist = 'Сегодня состоится важный разговор. '.repeat(11).trim();
+  const short = long(); short.aries.pessimist = 'Сегодня состоится важный разговор. '.repeat(11).trim();
   const prompts = fakeGemini(t, [short, { aries: short.aries }]);
   const day = await generateDay('2026-12-08', 'key', [], ['model-b']);
   assert.equal(prompts.length, 2);
-  assert.equal(day.aries.optimist, short.aries.optimist);
+  assert.equal(day.aries.pessimist, short.aries.pessimist);
 });
 
 test('generateDay stops at the daily limit and waits out the others', async (t) => {
@@ -161,7 +161,7 @@ test('applyFixes makes small corrections and skips the doubtful ones', () => {
     fix('aries', 'обеда', 'абеда'), // brings in a typo
     fix('aries', 'обеда', 'обеда, а лучше вообще никогда в жизни'), // rewrites
     fix('aries', 'обед', 'ужин'), // part of a word
-    fix('aries', 'разговор', 'спор', 'text'), // occurs many times
+    fix('aries', 'разговору', 'спору', 'text'), // occurs many times
     fix('aries', 'обеда', 'обеда}'), // breaks the braces
     fix('nobody', 'a', 'b'), fix('aries', 'a', 'b', 'love'), {},
   ]);
@@ -183,7 +183,7 @@ test('validateDay rejects broken answers', () => {
   assert.throws(() => validateDay(english), /русском/);
   const mood = good(); delete mood.cancer.pessimist;
   assert.throws(() => validateDay(mood), /cancer pessimist/);
-  const forms = good(); forms.pisces.optimist = 'Ты {готов/готова} к лучшему дню. '.repeat(16);
+  const forms = good(); forms.pisces.pessimist = 'Ты {готов/готова} к лучшему дню. '.repeat(16);
   assert.throws(() => validateDay(forms), /формы пола/);
   assert.throws(() => validateDay(null));
 });
